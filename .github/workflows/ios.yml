@@ -19,7 +19,8 @@ env:
 
 jobs:
   build:
-    runs-on: macos-15
+    # Godot 4.7 iOS şablonu iOS 26 SDK'sına karşı derlenmiş; Xcode 16 bağlayamıyor
+    runs-on: macos-26
     timeout-minutes: 60
     steps:
       - uses: actions/checkout@v4
@@ -91,6 +92,7 @@ jobs:
           ASC_ISSUER_ID: ${{ secrets.ASC_ISSUER_ID }}
           ASC_KEY_P8: ${{ secrets.ASC_KEY_P8 }}
         run: |
+          xcodebuild -version
           key="$RUNNER_TEMP/AuthKey_${ASC_KEY_ID}.p8"
           printf '%s\n' "$ASC_KEY_P8" > "$key"
           trap 'rm -f "$key"' EXIT
