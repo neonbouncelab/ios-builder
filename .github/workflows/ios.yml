@@ -109,6 +109,11 @@ jobs:
             DEVELOPMENT_TEAM="$APPLE_TEAM_ID" \
             CODE_SIGNING_ALLOWED=NO CODE_SIGNING_REQUIRED=NO CODE_SIGN_IDENTITY=""
 
+          # İmzasız arşivde gömülü kitaplıklar satıcı imzasıyla kalır ve App Store bunu reddeder;
+          # imzalar silinince yükleme adımı hepsini dağıtım sertifikasıyla yeniden imzalar
+          find "$RUNNER_TEMP/subutay.xcarchive/Products/Applications" -name "*.framework" -type d \
+            -exec codesign --remove-signature {} \;
+
           cat > "$RUNNER_TEMP/export.plist" <<EOF
           <?xml version="1.0" encoding="UTF-8"?>
           <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
