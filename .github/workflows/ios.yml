@@ -1,0 +1,128 @@
+name: iOS TestFlight
+
+# Açık repoda macOS çalıştırıcısı ücretsizdir; oyun kodu özel repodan jetonla çekilir.
+# Yalnızca elle başlatılır: yazma yetkisi olmayan kimse çalıştıramaz.
+on:
+  workflow_dispatch:
+    inputs:
+      ref:
+        description: Oyun reposunda derlenecek dal ya da etiket
+        default: main
+
+permissions: {}
+
+env:
+  GODOT_VERSION: 4.7.2
+  GODOT_RELEASE: https://github.com/godotengine/godot/releases/download/4.7.2-stable
+  XCODE_PROJECT: build/ios/subutay.xcodeproj
+  SCHEME: subutay
+
+jobs:
+  build:
+    runs-on: macos-15
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          repository: innovasoftgit/subutaygame
+          ref: ${{ inputs.ref }}
+          token: ${{ secrets.GAME_REPO_TOKEN }}
+          persist-credentials: false
+
+      - name: Gerekli gizli değişkenleri denetle
+        env:
+          APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
+          ASC_KEY_ID: ${{ secrets.ASC_KEY_ID }}
+          ASC_ISSUER_ID: ${{ secrets.ASC_ISSUER_ID }}
+          ASC_KEY_P8: ${{ secrets.ASC_KEY_P8 }}
+        run: |
+          for name in APPLE_TEAM_ID ASC_KEY_ID ASC_ISSUER_ID ASC_KEY_P8; do
+            if [ -z "${!name}" ]; then
+              echo "::error::$name gizli değişkeni tanımlı değil"
+              exit 1
+            fi
+          done
+
+      - name: Godot ve iOS şablonunu indir
+        run: |
+          curl -fsSL -o godot.zip "$GODOT_RELEASE/Godot_v${GODOT_VERSION}-stable_macos.universal.zip"
+          unzip -q godot.zip -d "$RUNNER_TEMP/godot"
+          echo "GODOT=$RUNNER_TEMP/godot/Godot.app/Contents/MacOS/Godot" >> "$GITHUB_ENV"
+          curl -fsSL -o templates.tpz "$GODOT_RELEASE/Godot_v${GODOT_VERSION}-stable_export_templates.tpz"
+          dest="$HOME/Library/Application Support/Godot/export_templates/${GODOT_VERSION}.stable"
+          mkdir -p "$dest"
+          unzip -q -j templates.tpz templates/ios.zip templates/version.txt -d "$dest"
+          rm godot.zip templates.tpz
+
+      - name: Reklam kimliklerini yaz
+        env:
+          ADS_CFG: ${{ secrets.ADS_CFG }}
+        # ads.cfg yoksa oyun Google'ın deneme kimlikleriyle çalışır
+        run: |
+          if [ -n "$ADS_CFG" ]; then
+            printf '%s\n' "$ADS_CFG" > ads.cfg
+          else
+            echo "::warning::ADS_CFG tanımlı değil; deneme reklam kimlikleri kullanılacak"
+          fi
+
+      - name: Takım kimliği ve derleme numarası
+        env:
+          APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
+        run: |
+          sed -i '' "s|^application/app_store_team_id=.*|application/app_store_team_id=\"$APPLE_TEAM_ID\"|" export_presets.cfg
+          sed -i '' "/^\[preset.2.options\]/,\$ s|^application/version=.*|application/version=\"$GITHUB_RUN_NUMBER\"|" export_presets.cfg
+
+      - name: Projeyi içe aktar
+        # İlk açılışta AdMob eklentisi iOS kitaplıklarını da indirir
+        run: |
+          "$GODOT" --headless --path . --import
+          test -f addons/admob/ios/bin/package.gd
+
+      - name: Xcode projesini dışa aktar
+        run: |
+          mkdir -p build/ios
+          "$GODOT" --headless --path . --export-release "iOS" "$XCODE_PROJECT"
+          test -d "$XCODE_PROJECT"
+
+      - name: Arşivle ve TestFlight'a yükle
+        env:
+          APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
+          ASC_KEY_ID: ${{ secrets.ASC_KEY_ID }}
+          ASC_ISSUER_ID: ${{ secrets.ASC_ISSUER_ID }}
+          ASC_KEY_P8: ${{ secrets.ASC_KEY_P8 }}
+        run: |
+          key="$RUNNER_TEMP/AuthKey_${ASC_KEY_ID}.p8"
+          printf '%s\n' "$ASC_KEY_P8" > "$key"
+          trap 'rm -f "$key"' EXIT
+          auth=(-allowProvisioningUpdates
+            -authenticationKeyPath "$key"
+            -authenticationKeyID "$ASC_KEY_ID"
+            -authenticationKeyIssuerID "$ASC_ISSUER_ID")
+
+          # Otomatik imzalama arşivde geliştirme kimliği ister; dağıtım imzası yükleme adımında atılır
+          xcodebuild archive \
+            -project "$XCODE_PROJECT" -scheme "$SCHEME" -configuration Release \
+            -destination "generic/platform=iOS" \
+            -archivePath "$RUNNER_TEMP/subutay.xcarchive" \
+            DEVELOPMENT_TEAM="$APPLE_TEAM_ID" CODE_SIGN_STYLE=Automatic \
+            CODE_SIGN_IDENTITY="Apple Development" PROVISIONING_PROFILE_SPECIFIER="" \
+            "${auth[@]}"
+
+          cat > "$RUNNER_TEMP/export.plist" <<EOF
+          <?xml version="1.0" encoding="UTF-8"?>
+          <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+          <plist version="1.0">
+          <dict>
+            <key>method</key><string>app-store-connect</string>
+            <key>destination</key><string>upload</string>
+            <key>signingStyle</key><string>automatic</string>
+            <key>teamID</key><string>$APPLE_TEAM_ID</string>
+          </dict>
+          </plist>
+          EOF
+
+          xcodebuild -exportArchive \
+            -archivePath "$RUNNER_TEMP/subutay.xcarchive" \
+            -exportOptionsPlist "$RUNNER_TEMP/export.plist" \
+            -exportPath "$RUNNER_TEMP/export" \
+            "${auth[@]}"
